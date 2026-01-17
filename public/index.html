@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SQL Server Export</title>
+    <style>
+      :root {
+        font-family: Arial, Helvetica, sans-serif;
+        background-color: #f5f5f5;
+      }
+      body {
+        margin: 0;
+        padding: 1.5rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem 0;
+      }
+      .selector {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: flex-end;
+        margin-bottom: 1rem;
+      }
+      .selector label {
+        display: flex;
+        flex-direction: column;
+        font-size: 0.9rem;
+      }
+      select {
+        margin-top: 0.35rem;
+        padding: 0.55rem;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+      }
+      #description {
+        flex: 1;
+        min-width: 200px;
+        margin: 0;
+        font-size: 0.9rem;
+        color: #555;
+      }
+      form {
+        background: #fff;
+        padding: 1rem;
+        border-radius: 8px;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.08);
+        margin-bottom: 1rem;
+      }
+      .filter-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 1rem;
+      }
+      label.filter-field {
+        display: flex;
+        flex-direction: column;
+        font-size: 0.85rem;
+      }
+      label.filter-field span {
+        margin-bottom: 0.35rem;
+        font-weight: 600;
+      }
+      input {
+        padding: 0.55rem;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+      }
+      button {
+        border: none;
+        padding: 0.65rem 1.5rem;
+        border-radius: 4px;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button[type="submit"] {
+        background: #3949ab;
+        color: #fff;
+      }
+      #downloadButton {
+        background: #1e88e5;
+        color: #fff;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: #fff;
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      th, td {
+        border: 1px solid #eee;
+        padding: 0.5rem;
+        font-size: 0.9rem;
+        text-align: left;
+      }
+      th {
+        background: #fafafa;
+      }
+      #status {
+        margin: 0.5rem 0;
+        font-size: 0.9rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="title">SQL Server Export</h1>
+      <div class="selector">
+        <label>
+          <span>Table / View</span>
+          <select id="objectSelect"></select>
+        </label>
+        <p id="description"></p>
+      </div>
+      <form id="filterForm">
+        <input type="hidden" name="objectKey" id="objectKeyInput" />
+        <div class="filter-grid" id="filterFields"></div>
+      </form>
+      <div class="actions">
+        <button type="submit" form="filterForm">Preview</button>
+        <button id="downloadButton" type="button">Download Excel</button>
+      </div>
+      <p id="status"></p>
+      <table id="results"></table>
+    </main>
+    <script>
+      const filterForm = document.getElementById('filterForm');
+      const filterFields = document.getElementById('filterFields');
+      const objectKeyInput = document.getElementById('objectKeyInput');
+      const objectSelect = document.getElementById('objectSelect');
+      const description = document.getElementById('description');
+      const downloadButton = document.getElementById('downloadButton');
+      const statusLabel = document.getElementById('status');
+      const resultTable = document.getElementById('results');
+
+      let config = null;
+      let activeObject = null;
+
+      const createInput = (filter) => {
+        const input = document.createElement('input');
+        input.name = filter.name;
+        if (filter.type === 'number') {
+          input.type = 'number';
+        } else if (filter.type === 'date') {
+          input.type = 'date';
+        } else {
+          input.type = 'text';
+        }
+        if (filter.placeholder) {
+          input.placeholder = filter.placeholder;
+        }
+        return input;
+      };
+
+      const buildFilterFields = (objectMeta) => {
+        filterFields.innerHTML = '';
+        if (!objectMeta.filters.length) {
+          filterFields.innerHTML = '<p>No filters available for this data source.</p>';
+          return;
+        }
+        objectMeta.filters.forEach((filter) => {
+          const label = document.createElement('label');
+          label.className = 'filter-field';
+          const span = document.createElement('span');
+          span.textContent = filter.label;
+          const input = createInput(filter);
+          label.appendChild(span);
+          label.appendChild(input);
+          filterFields.appendChild(label);
+        });
+      };
+
+      const serializeForm = () => {
+        const formData = new FormData(filterForm);
+        const params = new URLSearchParams();
+        for (const [key, value] of formData.entries()) {
+          if (value) {
+            params.append(key, value);
+          }
+        }
+        return params;
+      };
+
+      const renderTable = (rows) => {
+        if (!rows.length) {
+          resultTable.innerHTML = '<tr><td>No rows found</td></tr>';
+          return;
+        }
+        const headers = Object.keys(rows[0]);
+        const headerRow = headers.map((header) => `<th>${header}</th>`).join('');
+        const bodyRows = rows
+          .map((row) => {
+            const cells = headers.map((header) => `<td>${row[header] ?? ''}</td>`).join('');
+            return `<tr>${cells}</tr>`;
+          })
+          .join('');
+        resultTable.innerHTML = `<thead><tr>${headerRow}</tr></thead><tbody>${bodyRows}</tbody>`;
+      };
+
+      const fetchData = async () => {
+        if (!activeObject) {
+          statusLabel.textContent = 'Please choose a table or view.';
+          return;
+        }
+        statusLabel.textContent = 'Loading preview...';
+        const params = serializeForm();
+        const response = await fetch(`/api/data?${params.toString()}`);
+        if (!response.ok) {
+          const error = await response.json();
+          statusLabel.textContent = error.message || 'Unable to load data';
+          return;
+        }
+        const { rows } = await response.json();
+        renderTable(rows);
+        statusLabel.textContent = `${rows.length} row(s) loaded from ${activeObject.label}`;
+      };
+
+      const setActiveObject = (key) => {
+        if (!config || !config.objects?.length) {
+          filterFields.innerHTML = '<p>No report sources configured.</p>';
+          return;
+        }
+        const nextObject = config.objects.find((obj) => obj.key === key) || config.objects[0];
+        activeObject = nextObject;
+        objectSelect.value = nextObject.key;
+        objectKeyInput.value = nextObject.key;
+        description.textContent = nextObject.description || '';
+        buildFilterFields(nextObject);
+        resultTable.innerHTML = '';
+        statusLabel.textContent = '';
+      };
+
+      filterForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        fetchData();
+      });
+
+      objectSelect.addEventListener('change', (event) => {
+        setActiveObject(event.target.value);
+      });
+
+      downloadButton.addEventListener('click', () => {
+        if (!activeObject) {
+          statusLabel.textContent = 'Please choose a table or view first.';
+          return;
+        }
+        const params = serializeForm();
+        const url = `/api/export?${params.toString()}`;
+        window.location = url;
+      });
+
+      (async () => {
+        const response = await fetch('/api/report-config');
+        config = await response.json();
+        document.getElementById('title').textContent = config.title || 'SQL Server Export';
+        const objects = config.objects || [];
+        objectSelect.innerHTML = objects
+          .map((object) => `<option value="${object.key}">${object.label}</option>`)
+          .join('');
+        objectSelect.disabled = objects.length === 0;
+        if (!objects.length) {
+          filterFields.innerHTML = '<p>No report sources configured.</p>';
+          statusLabel.textContent = 'Add at least one table or view in the configuration file.';
+          return;
+        }
+        setActiveObject(config.defaultKey || objects[0]?.key);
+      })();
+    </script>
+  </body>
+</html>
