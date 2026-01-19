@@ -5,10 +5,12 @@ const {
   getDefaultReportKey,
   publicConfig
 } = require('../config/reportConfig');
+const azureAuth = require('../middleware/azureAuth');
 const buildQuery = require('../utils/queryBuilder');
 const { buildExcelBuffer } = require('../services/exportService');
 
 const router = express.Router();
+router.use(azureAuth);
 
 const availableKeys = publicConfig.objects.map((object) => object.key);
 

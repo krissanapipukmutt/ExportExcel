@@ -8,6 +8,7 @@
       :root {
         font-family: Arial, Helvetica, sans-serif;
         background-color: #f5f5f5;
+        color: #212121;
       }
       body {
         margin: 0;
@@ -15,6 +16,49 @@
       }
       h1 {
         margin: 0 0 0.5rem 0;
+      }
+      .auth-panel {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: center;
+        background: #fff;
+        border-radius: 8px;
+        padding: 1rem;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+        margin-bottom: 0.75rem;
+      }
+      .auth-panel button {
+        border: none;
+        padding: 0.5rem 1.25rem;
+        border-radius: 999px;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      #loginButton {
+        background: #2564cf;
+        color: #fff;
+      }
+      #logoutButton {
+        background: #f2f2f2;
+        color: #444;
+      }
+      #userInfo {
+        margin: 0;
+        font-size: 0.9rem;
+        color: #555;
+      }
+      .warning {
+        margin: 0 0 1rem 0;
+        padding: 0.75rem 1rem;
+        background: #fff3cd;
+        border: 1px solid #ffeeba;
+        border-radius: 6px;
+        color: #856404;
+        font-size: 0.9rem;
+      }
+      .hidden {
+        display: none !important;
       }
       .selector {
         display: flex;
@@ -73,18 +117,21 @@
         gap: 0.5rem;
         margin-bottom: 1rem;
       }
-      button {
+      button.primary {
         border: none;
         padding: 0.65rem 1.5rem;
         border-radius: 4px;
         cursor: pointer;
         font-weight: 600;
-      }
-      button[type="submit"] {
         background: #3949ab;
         color: #fff;
       }
-      #downloadButton {
+      button.secondary {
+        border: none;
+        padding: 0.65rem 1.5rem;
+        border-radius: 4px;
+        cursor: pointer;
+        font-weight: 600;
         background: #1e88e5;
         color: #fff;
       }
@@ -113,24 +160,35 @@
   <body>
     <main>
       <h1 id="title">SQL Server Export</h1>
-      <div class="selector">
-        <label>
-          <span>Table / View</span>
-          <select id="objectSelect"></select>
-        </label>
-        <p id="description"></p>
-      </div>
-      <form id="filterForm">
-        <input type="hidden" name="objectKey" id="objectKeyInput" />
-        <div class="filter-grid" id="filterFields"></div>
-      </form>
-      <div class="actions">
-        <button type="submit" form="filterForm">Preview</button>
-        <button id="downloadButton" type="button">Download Excel</button>
-      </div>
-      <p id="status"></p>
-      <table id="results"></table>
+      <section class="auth-panel">
+        <div>
+          <button id="loginButton" type="button">Sign in with Azure AD</button>
+          <button id="logoutButton" type="button" disabled>Sign out</button>
+        </div>
+        <p id="userInfo"></p>
+      </section>
+      <p id="authStatus" class="warning">Sign in with your corporate (numeric) account to load the exporter.</p>
+      <section id="appContent" class="hidden">
+        <div class="selector">
+          <label>
+            <span>Table / View</span>
+            <select id="objectSelect"></select>
+          </label>
+          <p id="description"></p>
+        </div>
+        <form id="filterForm">
+          <input type="hidden" name="objectKey" id="objectKeyInput" />
+          <div class="filter-grid" id="filterFields"></div>
+        </form>
+        <div class="actions">
+          <button class="primary" type="submit" form="filterForm">Preview</button>
+          <button class="secondary" id="downloadButton" type="button">Download Excel</button>
+        </div>
+        <p id="status"></p>
+        <table id="results"></table>
+      </section>
     </main>
+    <script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js" crossorigin="anonymous"></script>
     <script>
       const filterForm = document.getElementById('filterForm');
       const filterFields = document.getElementById('filterFields');
@@ -140,9 +198,20 @@
       const downloadButton = document.getElementById('downloadButton');
       const statusLabel = document.getElementById('status');
       const resultTable = document.getElementById('results');
+      const authStatus = document.getElementById('authStatus');
+      const appContent = document.getElementById('appContent');
+      const loginButton = document.getElementById('loginButton');
+      const logoutButton = document.getElementById('logoutButton');
+      const userInfo = document.getElementById('userInfo');
 
-      let config = null;
-      let activeObject = null;
+      const state = {
+        config: null,
+        activeObject: null,
+        authConfig: null,
+        msalInstance: null,
+        account: null,
+        scopes: []
+      };
 
       const createInput = (filter) => {
         const input = document.createElement('input');
@@ -205,37 +274,216 @@
         resultTable.innerHTML = `<thead><tr>${headerRow}</tr></thead><tbody>${bodyRows}</tbody>`;
       };
 
-      const fetchData = async () => {
-        if (!activeObject) {
-          statusLabel.textContent = 'Please choose a table or view.';
-          return;
-        }
-        statusLabel.textContent = 'Loading preview...';
-        const params = serializeForm();
-        const response = await fetch(`/api/data?${params.toString()}`);
-        if (!response.ok) {
-          const error = await response.json();
-          statusLabel.textContent = error.message || 'Unable to load data';
-          return;
-        }
-        const { rows } = await response.json();
-        renderTable(rows);
-        statusLabel.textContent = `${rows.length} row(s) loaded from ${activeObject.label}`;
-      };
-
       const setActiveObject = (key) => {
-        if (!config || !config.objects?.length) {
+        if (!state.config || !state.config.objects?.length) {
           filterFields.innerHTML = '<p>No report sources configured.</p>';
           return;
         }
-        const nextObject = config.objects.find((obj) => obj.key === key) || config.objects[0];
-        activeObject = nextObject;
+        const nextObject = state.config.objects.find((obj) => obj.key === key) || state.config.objects[0];
+        state.activeObject = nextObject;
         objectSelect.value = nextObject.key;
         objectKeyInput.value = nextObject.key;
         description.textContent = nextObject.description || '';
         buildFilterFields(nextObject);
         resultTable.innerHTML = '';
         statusLabel.textContent = '';
+      };
+
+      const updateUiForAuth = () => {
+        if (state.account) {
+          loginButton.disabled = true;
+          logoutButton.disabled = false;
+          userInfo.textContent = state.account.username;
+          appContent.classList.remove('hidden');
+          authStatus.classList.add('hidden');
+        } else {
+          loginButton.disabled = false;
+          logoutButton.disabled = true;
+          userInfo.textContent = '';
+          appContent.classList.add('hidden');
+          authStatus.classList.remove('hidden');
+          statusLabel.textContent = '';
+          resultTable.innerHTML = '';
+        }
+      };
+
+      const ensureToken = async () => {
+        if (!state.msalInstance || !state.account) {
+          throw new Error('Sign in required');
+        }
+        const request = {
+          scopes: state.scopes,
+          account: state.account
+        };
+        try {
+          const response = await state.msalInstance.acquireTokenSilent(request);
+          return response.accessToken;
+        } catch (error) {
+          if (error instanceof msal.InteractionRequiredAuthError) {
+            const popupResult = await state.msalInstance.acquireTokenPopup(request);
+            state.account = popupResult.account;
+            updateUiForAuth();
+            return popupResult.accessToken;
+          }
+          throw error;
+        }
+      };
+
+      const authorizedFetch = async (url, options = {}) => {
+        const headers = new Headers(options.headers || {});
+        const token = await ensureToken();
+        headers.set('Authorization', `Bearer ${token}`);
+        return fetch(url, { ...options, headers });
+      };
+
+      const fetchData = async () => {
+        if (!state.activeObject) {
+          statusLabel.textContent = 'Please choose a table or view.';
+          return;
+        }
+        statusLabel.textContent = 'Loading preview...';
+        try {
+          const params = serializeForm();
+          const response = await authorizedFetch(`/api/data?${params.toString()}`);
+          if (!response.ok) {
+            const error = await response.json();
+            statusLabel.textContent = error.message || 'Unable to load data';
+            return;
+          }
+          const { rows } = await response.json();
+          renderTable(rows);
+          statusLabel.textContent = `${rows.length} row(s) loaded from ${state.activeObject.label}`;
+        } catch (error) {
+          console.error('Preview failed', error);
+          statusLabel.textContent = error.message || 'Unable to load data';
+        }
+      };
+
+      const downloadExcel = async () => {
+        if (!state.activeObject) {
+          statusLabel.textContent = 'Please choose a table or view first.';
+          return;
+        }
+        statusLabel.textContent = 'Preparing Excel file...';
+        try {
+          const params = serializeForm();
+          const response = await authorizedFetch(`/api/export?${params.toString()}`);
+          if (!response.ok) {
+            const error = await response.json();
+            statusLabel.textContent = error.message || 'Unable to export data';
+            return;
+          }
+          const blob = await response.blob();
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `${state.activeObject.key}.xlsx`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          statusLabel.textContent = 'Excel file downloaded';
+        } catch (error) {
+          console.error('Export failed', error);
+          statusLabel.textContent = error.message || 'Unable to export data';
+        }
+      };
+
+      const login = async () => {
+        if (!state.msalInstance) {
+          authStatus.textContent = 'Azure AD login is not configured.';
+          return;
+        }
+        try {
+          const response = await state.msalInstance.loginPopup({ scopes: state.scopes });
+          state.account = response.account;
+          updateUiForAuth();
+        } catch (error) {
+          console.error('Login failed', error);
+          authStatus.textContent = error.message || 'Unable to sign in.';
+        }
+      };
+
+      const logout = async () => {
+        if (!state.msalInstance || !state.account) {
+          return;
+        }
+        try {
+          await state.msalInstance.logoutPopup({ account: state.account });
+        } catch (error) {
+          console.error('Logout failed', error);
+        } finally {
+          state.account = null;
+          updateUiForAuth();
+        }
+      };
+
+      const loadReportConfig = async () => {
+        const response = await fetch('/api/report-config');
+        state.config = await response.json();
+        document.getElementById('title').textContent = state.config.title || 'SQL Server Export';
+        const objects = state.config.objects || [];
+        objectSelect.innerHTML = objects
+          .map((object) => `<option value="${object.key}">${object.label}</option>`)
+          .join('');
+        objectSelect.disabled = objects.length === 0;
+        if (!objects.length) {
+          filterFields.innerHTML = '<p>No report sources configured.</p>';
+          statusLabel.textContent = 'Add at least one table or view in the configuration file.';
+          return;
+        }
+        setActiveObject(state.config.defaultKey || objects[0]?.key);
+      };
+
+      const loadAuthConfig = async () => {
+        try {
+          const response = await fetch('/api/auth-config');
+          state.authConfig = await response.json();
+          if (!window.msal) {
+            authStatus.textContent = 'MSAL script failed to load.';
+            return;
+          }
+          if (!state.authConfig.clientId || !state.authConfig.authority || !state.authConfig.scope) {
+            authStatus.textContent = 'Azure AD configuration is incomplete. Update the server environment variables.';
+            loginButton.disabled = true;
+            return;
+          }
+          state.scopes = Array.isArray(state.authConfig.scope)
+            ? state.authConfig.scope
+            : state.authConfig.scope.split(/[,\\s]+/).map((scope) => scope.trim()).filter(Boolean);
+          if (!state.scopes.length) {
+            authStatus.textContent = 'Azure AD API scope is missing. Update AZURE_AD_API_SCOPE or AZURE_AD_AUDIENCE.';
+            loginButton.disabled = true;
+            return;
+          }
+          state.msalInstance = new msal.PublicClientApplication({
+            auth: {
+              clientId: state.authConfig.clientId,
+              authority: state.authConfig.authority,
+              redirectUri: window.location.origin
+            },
+            cache: {
+              cacheLocation: 'sessionStorage'
+            }
+          });
+          if (typeof state.msalInstance.initialize === 'function') {
+            await state.msalInstance.initialize();
+          }
+          const redirectResult = state.msalInstance.handleRedirectPromise
+            ? await state.msalInstance.handleRedirectPromise()
+            : null;
+          if (redirectResult?.account) {
+            state.account = redirectResult.account;
+          }
+          const accounts = state.msalInstance.getAllAccounts();
+          if (!state.account && accounts.length) {
+            state.account = accounts[0];
+          }
+          updateUiForAuth();
+        } catch (error) {
+          console.error('Failed to initialize Azure AD auth', error);
+          authStatus.textContent = 'Unable to initialize Azure AD login.';
+        }
       };
 
       filterForm.addEventListener('submit', (event) => {
@@ -248,30 +496,20 @@
       });
 
       downloadButton.addEventListener('click', () => {
-        if (!activeObject) {
-          statusLabel.textContent = 'Please choose a table or view first.';
-          return;
-        }
-        const params = serializeForm();
-        const url = `/api/export?${params.toString()}`;
-        window.location = url;
+        downloadExcel();
+      });
+
+      loginButton.addEventListener('click', () => {
+        login();
+      });
+
+      logoutButton.addEventListener('click', () => {
+        logout();
       });
 
       (async () => {
-        const response = await fetch('/api/report-config');
-        config = await response.json();
-        document.getElementById('title').textContent = config.title || 'SQL Server Export';
-        const objects = config.objects || [];
-        objectSelect.innerHTML = objects
-          .map((object) => `<option value="${object.key}">${object.label}</option>`)
-          .join('');
-        objectSelect.disabled = objects.length === 0;
-        if (!objects.length) {
-          filterFields.innerHTML = '<p>No report sources configured.</p>';
-          statusLabel.textContent = 'Add at least one table or view in the configuration file.';
-          return;
-        }
-        setActiveObject(config.defaultKey || objects[0]?.key);
+        await loadReportConfig();
+        await loadAuthConfig();
       })();
     </script>
   </body>

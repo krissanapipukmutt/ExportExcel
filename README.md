@@ -25,14 +25,15 @@
    ```bash
    npm start
    ```
-5. เปิดเบราเซอร์ที่ `http://localhost:3000` เลือก table/view จาก dropdown, ใส่ filter แล้วกด "Preview" หรือ "Download Excel"
+5. เปิดเบราเซอร์ที่ `http://localhost:3000` → ลงชื่อเข้าใช้ Azure AD → เลือก table/view จาก dropdown แล้วกด "Preview" หรือ "Download Excel"
 
 ## โครงสร้างสำคัญ
 - `src/config/reportConfig.js` : เก็บ list ของ table/view ที่เปิดให้เลือก พร้อมรายการคอลัมน์และชนิดข้อมูลสำหรับสร้าง filter อัตโนมัติทุกคอลัมน์
 - `src/db/pool.js` : สร้าง connection pool ไปยัง SQL Server ด้วยค่าจาก `.env`
 - `src/utils/queryBuilder.js` : ประกอบคำสั่ง `SELECT` พร้อม `WHERE` จาก filter ที่กรอก พร้อม parameter ป้องกัน SQL injection
-- `src/routes/exportRoutes.js` : REST endpoints `/api/data` (preview JSON) และ `/api/export` (ดาวน์โหลด Excel)
-- `public/index.html` : ฟอร์มกรองข้อมูล + ตาราง preview ฝั่ง frontend แบบ static
+- `src/routes/exportRoutes.js` : REST endpoints `/api/data` (preview JSON) และ `/api/export` (ดาวน์โหลด Excel) พร้อม middleware ตรวจสอบ Azure AD JWT
+- `src/middleware/azureAuth.js` : ตรวจสอบ token จาก Azure AD ทุกรายการ request (อนุญาตเฉพาะ UPN ที่เป็นตัวเลขตาม pattern)
+- `public/index.html` : ฟอร์มกรองข้อมูล + ตาราง preview + หน้า Sign-in (MSAL.js) ฝั่ง frontend แบบ static
 
 ## การเพิ่ม Table / View ใหม่
 เพิ่ม object ภายใต้ `reportSources` ใน `src/config/reportConfig.js`:
@@ -52,6 +53,17 @@
 }
 ```
 ทุก column ใน `columns` จะถูกสร้าง filter ให้เอง (สามารถปิดได้ด้วย `filterable: false`). กำหนด `type` = `text | number | date` เพื่อสร้าง input ที่เหมาะสม และเลือก `sqlType` ให้ตรงกับชนิดข้อมูลจริงใน SQL Server
+
+## การเชื่อม Azure AD
+1. ลงทะเบียน App (SPA + Web/API) ใน Azure AD ของบริษัท แล้วสร้าง scope สำหรับ API (เช่น `api://<API_APP_ID>/Export.All`)
+2. ตั้งค่า environment ใน `.env`:
+   - `AZURE_AD_TENANT_ID` : tenant GUID
+   - `AZURE_AD_CLIENT_ID` : client id ของ public client (frontend) หรือ API (ขึ้นกับการออก token)
+   - `AZURE_AD_AUDIENCE` : Application ID URI ที่จะถูกใช้ตรวจสอบ token (เช่น `api://<API_APP_ID>`)
+   - `AZURE_AD_API_SCOPE` : scope ที่ frontend ขอระหว่าง login (ตัวอย่าง `api://<API_APP_ID>/Export.All`)
+   - `AZURE_AD_ALLOWED_UPN_PATTERN` : regex เพื่อจำกัดให้เฉพาะ account ตัวเลข เช่น `^\\d+@yourcompany\\.com$`
+3. Frontend ใช้ MSAL.js (`loginPopup`) เพื่อดึง token และแนบ `Authorization: Bearer <token>` ให้ทุก API call
+4. Backend ตรวจสอบ token ด้วย `jwks-rsa` + `jsonwebtoken` โดยใช้ public key จาก Azure AD และบังคับ pattern ที่กำหนด
 
 ## หมายเหตุด้านความปลอดภัย
 - whitelist เฉพาะคอลัมน์และตัวกรองที่ต้องใช้เท่านั้น เพื่อป้องกันผู้ใช้ยิง query ใส่ column แปลกปลอม
